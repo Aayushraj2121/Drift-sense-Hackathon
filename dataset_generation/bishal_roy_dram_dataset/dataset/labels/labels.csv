@@ -1,0 +1,6 @@
+filename,split,pattern_family,target_type,reference_x_in_search,reference_y_in_search,reference_width_in_search,reference_height_in_search,target_x_in_reference,target_y_in_reference
+sample_00000.png,train,orthogonal_staggered_array,enlarged_contact_cluster,328.900,534.600,100.000,100.000,478,476
+sample_00001.png,train,diagonal_capacitor_array,bridged_diagonal_capacitors,575.600,426.200,100.000,100.000,320,480
+sample_00002.png,train,dense_via_band_array,missing_via_with_bright_ring,392.700,419.300,100.000,100.000,395,581
+sample_00003.png,validation,segmented_bitline_array,cross_routing_interruption,469.200,459.100,100.000,100.000,372,565
+sample_00004.png,test,isolated_subarray_grid,expanded_isolation_contact,539.700,341.100,100.000,100.000,411,676
