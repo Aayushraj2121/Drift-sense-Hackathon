@@ -13,22 +13,16 @@ from config import (
     FINAL_SCALE,
     LABELS_CSV,
     LABELS_DIR,
-    REFERENCE_BLUR_SIGMA,
-    REFERENCE_CHARGING,
     REFERENCE_DIR,
-    REFERENCE_NOISE_STD,
     REFERENCE_SIZE,
-    SEARCH_BLUR_SIGMA,
-    SEARCH_CHARGING,
     SEARCH_DIR,
-    SEARCH_NOISE_STD,
     SEARCH_OUTPUT_SIZE,
     SEARCH_PHYSICAL_SIZE,
     TRAIN_FRACTION,
     VALIDATION_FRACTION,
 )
 from dram_pattern import PATTERN_FAMILIES, create_dram_layout
-from noise_model import apply_sem_style
+from noise_model import apply_search_capture, create_search_effects
 
 
 CSV_COLUMNS = (
@@ -42,18 +36,37 @@ CSV_COLUMNS = (
     "reference_height_in_search",
     "target_x_in_reference",
     "target_y_in_reference",
+    "gaussian_noise_std",
+    "charging_strength",
+    "charging_axis",
+    "blur_sigma",
+    "distortion_strength",
+    "rotation_degrees",
+    "polygon_scale_percent",
 )
 
 
 def prepare_output_folders() -> None:
-    """Clear only previous generated data, never the environment or documentation."""
+    """Create output folders without removing earlier generated samples."""
     for folder in (REFERENCE_DIR, SEARCH_DIR, LABELS_DIR, DEBUG_PREVIEW_DIR):
         folder.mkdir(parents=True, exist_ok=True)
-        for item in folder.iterdir():
-            if item.is_file():
-                item.unlink()
-            elif item.is_dir():
-                shutil.rmtree(item)
+
+
+def load_existing_labels() -> list[dict[str, str]]:
+    if not LABELS_CSV.exists():
+        return []
+    with LABELS_CSV.open("r", newline="", encoding="utf-8") as file:
+        return list(csv.DictReader(file))
+
+
+def next_sample_index() -> int:
+    indices: list[int] = []
+    for path in REFERENCE_DIR.glob("sample_*.png"):
+        try:
+            indices.append(int(path.stem.split("_")[1]))
+        except (IndexError, ValueError):
+            continue
+    return max(indices, default=-1) + 1
 
 
 def split_for_index(index: int, total: int) -> str:
@@ -94,22 +107,28 @@ def generate_dataset(samples: int, seed: int) -> None:
         raise ValueError("--samples must be at least 1")
 
     prepare_output_folders()
-    rng = np.random.default_rng(seed)
-    labels: list[dict[str, object]] = []
+    labels: list[dict[str, object]] = list(load_existing_labels())
+    start_index = next_sample_index()
 
-    for index in range(samples):
+    for local_index in range(samples):
+        index = start_index + local_index
+        sample_rng = np.random.default_rng(seed * 10_007 + index)
         family_index = index % len(PATTERN_FAMILIES)
-        target_center = (int(rng.integers(3500, 6501)), int(rng.integers(3500, 6501)))
+        target_center = (int(sample_rng.integers(3500, 6501)), int(sample_rng.integers(3500, 6501)))
         physical_search, pattern_family, target_type = create_dram_layout(
-            family_index, int(rng.integers(0, 2**31 - 1)), target_center
+            family_index, int(sample_rng.integers(0, 2**31 - 1)), target_center
         )
+        effect_rng = np.random.default_rng(seed * 100_003 + index + 1)
+        effects = create_search_effects(effect_rng, index)
 
         # The target stays well inside the reference crop and is also present
         # in the larger physical search image before that image is downsampled.
-        target_x_in_reference = int(rng.integers(320, 681))
-        target_y_in_reference = int(rng.integers(320, 681))
+        target_x_in_reference = int(sample_rng.integers(320, 681))
+        target_y_in_reference = int(sample_rng.integers(320, 681))
         reference_x = target_center[0] - target_x_in_reference
         reference_y = target_center[1] - target_y_in_reference
+        reference_x = max(0, min(reference_x, SEARCH_PHYSICAL_SIZE - REFERENCE_SIZE))
+        reference_y = max(0, min(reference_y, SEARCH_PHYSICAL_SIZE - REFERENCE_SIZE))
         clean_reference = physical_search[
             reference_y : reference_y + REFERENCE_SIZE,
             reference_x : reference_x + REFERENCE_SIZE,
@@ -120,12 +139,9 @@ def generate_dataset(samples: int, seed: int) -> None:
             interpolation=cv2.INTER_AREA,
         )
 
-        reference = apply_sem_style(
-            clean_reference, rng, REFERENCE_NOISE_STD, REFERENCE_BLUR_SIGMA, REFERENCE_CHARGING, EDGE_BRIGHTENING
-        )
-        search = apply_sem_style(
-            clean_search, rng, SEARCH_NOISE_STD, SEARCH_BLUR_SIGMA, SEARCH_CHARGING, EDGE_BRIGHTENING
-        )
+        reference = clean_reference.copy()
+        search_rng = np.random.default_rng(seed * 1_000_003 + index + 1)
+        search = apply_search_capture(clean_search, search_rng, effects, EDGE_BRIGHTENING)
         filename = f"sample_{index:05d}.png"
         if not cv2.imwrite(str(REFERENCE_DIR / filename), reference):
             raise RuntimeError(f"Could not save reference image: {filename}")
@@ -138,7 +154,7 @@ def generate_dataset(samples: int, seed: int) -> None:
         labels.append(
             {
                 "filename": filename,
-                "split": split_for_index(index, samples),
+                "split": split_for_index(local_index, samples),
                 "pattern_family": pattern_family,
                 "target_type": target_type,
                 "reference_x_in_search": f"{box_x:.3f}",
@@ -147,9 +163,16 @@ def generate_dataset(samples: int, seed: int) -> None:
                 "reference_height_in_search": f"{REFERENCE_SIZE * FINAL_SCALE:.3f}",
                 "target_x_in_reference": target_x_in_reference,
                 "target_y_in_reference": target_y_in_reference,
+                **{
+                    key: value if isinstance(value, str) else f"{value:.3f}"
+                    for key, value in effects.csv_values().items()
+                },
             }
         )
-        print(f"Created {index + 1}/{samples}: {pattern_family} ({target_type})")
+        print(
+            f"Created {local_index + 1}/{samples}: sample_{index:05d}.png, {pattern_family}, "
+            f"search-only noise {effects.gaussian_noise_std:.1f}"
+        )
 
     with LABELS_CSV.open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=CSV_COLUMNS)
