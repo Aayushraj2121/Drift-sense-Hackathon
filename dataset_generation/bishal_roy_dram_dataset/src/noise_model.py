@@ -4,103 +4,124 @@ import cv2
 import numpy as np
 
 
+EFFECT_NAMES = (
+    "gaussian_noise",
+    "blur",
+    "charging_bands",
+    "intensity_drift",
+    "edge_brightening",
+    "line_dropout",
+    "scanlines",
+    "local_contrast",
+)
+
+
 @dataclass(frozen=True)
 class SearchEffects:
-    gaussian_noise_std: float
-    charging_strength: float
-    charging_axis: str
-    charging_period: float
-    charging_phase: float
-    blur_sigma: float
-    distortion_strength: float
-    rotation_degrees: float
-    polygon_scale_percent: float
-    perspective_offsets: tuple[float, float, float, float, float, float, float, float]
+    noise_difficulty: str
+    active_noise_effects: str
+    gaussian_noise_std: float = 0.0
+    blur_sigma: float = 0.0
+    charging_strength: float = 0.0
+    charging_axis: str = "none"
+    intensity_drift_strength: float = 0.0
+    scanline_strength: float = 0.0
+    dropout_strength: float = 0.0
+    edge_brightening_strength: float = 0.0
+    local_contrast_percent: float = 0.0
+    charging_period: float = 1.0
+    charging_phase: float = 0.0
 
     def csv_values(self) -> dict[str, object]:
         values = asdict(self)
         values.pop("charging_period")
         values.pop("charging_phase")
-        values.pop("perspective_offsets")
         return values
 
 
-def create_search_effects(rng: np.random.Generator, sample_index: int) -> SearchEffects:
-    """Create one independent search-capture recipe without altering the reference."""
-    _ = sample_index
-    return SearchEffects(
-        gaussian_noise_std=float(rng.uniform(7.0, 20.0)),
-        charging_strength=float(rng.uniform(4.0, 14.0)),
-        charging_axis="horizontal" if sample_index % 2 else "vertical",
-        charging_period=float(rng.uniform(90.0, 260.0)),
-        charging_phase=float(rng.uniform(0.0, 2.0 * np.pi)),
-        blur_sigma=float(rng.uniform(0.55, 1.45)),
-        distortion_strength=0.0,
-        rotation_degrees=0.0,
-        polygon_scale_percent=0.0,
-        perspective_offsets=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-    )
+def _difficulty_and_count(local_index: int) -> tuple[str, int]:
+    position = local_index % 45
+    if position < 15:
+        return "easy", 1
+    if position < 30:
+        return "medium", 2
+    return "hard", 3
 
 
-def transform_point(point: tuple[float, float], matrix: np.ndarray) -> tuple[float, float]:
-    transformed = cv2.perspectiveTransform(np.array([[[point[0], point[1]]]], dtype=np.float32), matrix)
-    return float(transformed[0, 0, 0]), float(transformed[0, 0, 1])
+def _range_for_difficulty(difficulty: str, easy: tuple[float, float], medium: tuple[float, float], hard: tuple[float, float]) -> tuple[float, float]:
+    if difficulty == "easy":
+        return easy
+    if difficulty == "medium":
+        return medium
+    return hard
 
 
-def apply_physical_layout_effects(
-    image: np.ndarray,
-    target_center: tuple[int, int],
-    effects: SearchEffects,
-    background_intensity: int,
-) -> tuple[np.ndarray, tuple[float, float]]:
-    """Transform the shared physical layout before reference/search crops are made."""
-    height, width = image.shape
-    center = (width / 2.0, height / 2.0)
-    rotation_scale = cv2.getRotationMatrix2D(
-        center,
-        effects.rotation_degrees,
-        1.0 + effects.polygon_scale_percent / 100.0,
-    )
-    transformed = cv2.warpAffine(
-        image,
-        rotation_scale,
-        (width, height),
-        flags=cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=background_intensity,
-    )
-    target_homography = np.vstack((rotation_scale, [0.0, 0.0, 1.0])).astype(np.float32)
-    target_after_rotation = transform_point(target_center, target_homography)
+def create_search_effects(rng: np.random.Generator, local_index: int) -> SearchEffects:
+    """Build a unique, bounded search-only noise recipe for each sample."""
+    difficulty, effect_count = _difficulty_and_count(local_index)
+    start = (local_index * 3) % len(EFFECT_NAMES)
+    selected = tuple(EFFECT_NAMES[(start + offset) % len(EFFECT_NAMES)] for offset in range(effect_count))
+    values: dict[str, float | str] = {
+        "noise_difficulty": difficulty,
+        "active_noise_effects": "|".join(selected),
+        "charging_axis": "vertical" if local_index % 2 == 0 else "horizontal",
+        "charging_period": float(rng.uniform(90.0, 260.0)),
+        "charging_phase": float(rng.uniform(0.0, 2.0 * np.pi)),
+    }
 
-    source = np.float32(((0, 0), (width - 1, 0), (width - 1, height - 1), (0, height - 1)))
-    offsets = np.array(effects.perspective_offsets, dtype=np.float32).reshape(4, 2)
-    destination = source + offsets
-    perspective = cv2.getPerspectiveTransform(source, destination)
-    transformed = cv2.warpPerspective(
-        transformed,
-        perspective,
-        (width, height),
-        flags=cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=background_intensity,
-    )
-    return transformed, transform_point(target_after_rotation, perspective)
+    if "gaussian_noise" in selected:
+        values["gaussian_noise_std"] = float(rng.uniform(*_range_for_difficulty(difficulty, (4, 8), (8, 15), (13, 22))))
+    if "blur" in selected:
+        values["blur_sigma"] = float(rng.uniform(*_range_for_difficulty(difficulty, (0.3, 0.6), (0.55, 1.0), (0.9, 1.5))))
+    if "charging_bands" in selected:
+        values["charging_strength"] = float(rng.uniform(*_range_for_difficulty(difficulty, (2, 5), (4, 9), (7, 14))))
+    if "intensity_drift" in selected:
+        values["intensity_drift_strength"] = float(rng.uniform(*_range_for_difficulty(difficulty, (2, 5), (4, 9), (7, 14))))
+    if "edge_brightening" in selected:
+        values["edge_brightening_strength"] = float(rng.uniform(*_range_for_difficulty(difficulty, (0.04, 0.08), (0.07, 0.13), (0.10, 0.18))))
+    if "line_dropout" in selected:
+        values["dropout_strength"] = float(rng.uniform(*_range_for_difficulty(difficulty, (1, 3), (3, 6), (5, 9))))
+    if "scanlines" in selected:
+        values["scanline_strength"] = float(rng.uniform(*_range_for_difficulty(difficulty, (1, 3), (2, 5), (4, 8))))
+    if "local_contrast" in selected:
+        values["local_contrast_percent"] = float(rng.uniform(*_range_for_difficulty(difficulty, (3, 7), (6, 12), (10, 18))))
+    return SearchEffects(**values)
 
 
-def apply_search_capture(image: np.ndarray, rng: np.random.Generator, effects: SearchEffects, edge_strength: float) -> np.ndarray:
-    """Apply capture noise only to a search image; references remain clean."""
+def apply_search_capture(image: np.ndarray, rng: np.random.Generator, effects: SearchEffects) -> np.ndarray:
+    """Apply only the selected capture artifacts to a search image."""
     styled = image.astype(np.float32)
-    edges = cv2.Laplacian(styled, cv2.CV_32F, ksize=3)
-    styled += edge_strength * np.maximum(edges, 0.0)
-    styled = cv2.GaussianBlur(styled, (0, 0), effects.blur_sigma)
+    active = set(effects.active_noise_effects.split("|"))
 
-    length = styled.shape[1] if effects.charging_axis == "vertical" else styled.shape[0]
-    charging = effects.charging_strength * np.sin(
-        np.arange(length, dtype=np.float32) / effects.charging_period + effects.charging_phase
-    )
-    if effects.charging_axis == "vertical":
-        styled += charging[np.newaxis, :]
-    else:
-        styled += charging[:, np.newaxis]
-    styled += rng.normal(0.0, effects.gaussian_noise_std, styled.shape).astype(np.float32)
+    if "edge_brightening" in active:
+        edges = cv2.Laplacian(styled, cv2.CV_32F, ksize=3)
+        styled += effects.edge_brightening_strength * np.maximum(edges, 0.0)
+    if "blur" in active:
+        styled = cv2.GaussianBlur(styled, (0, 0), effects.blur_sigma)
+    if "charging_bands" in active:
+        length = styled.shape[1] if effects.charging_axis == "vertical" else styled.shape[0]
+        bands = effects.charging_strength * np.sin(
+            np.arange(length, dtype=np.float32) / effects.charging_period + effects.charging_phase
+        )
+        styled += bands[np.newaxis, :] if effects.charging_axis == "vertical" else bands[:, np.newaxis]
+    if "intensity_drift" in active:
+        height, width = styled.shape
+        x = np.linspace(-1.0, 1.0, width, dtype=np.float32)
+        y = np.linspace(-1.0, 1.0, height, dtype=np.float32)
+        drift = effects.intensity_drift_strength * (0.65 * x[np.newaxis, :] + 0.35 * y[:, np.newaxis])
+        styled += drift
+    if "local_contrast" in active:
+        alpha = 1.0 + effects.local_contrast_percent / 100.0
+        styled = (styled - 128.0) * alpha + 128.0
+    if "scanlines" in active:
+        height = styled.shape[0]
+        phase = rng.uniform(0.0, 2.0 * np.pi)
+        stripes = effects.scanline_strength * np.sin(np.arange(height, dtype=np.float32) * np.pi / 3.0 + phase)
+        styled += stripes[:, np.newaxis]
+    if "line_dropout" in active:
+        line_count = max(1, int(round(effects.dropout_strength)))
+        for row in rng.choice(styled.shape[0], size=line_count, replace=False):
+            styled[row : row + 1, :] *= rng.uniform(0.55, 0.82)
+    if "gaussian_noise" in active:
+        styled += rng.normal(0.0, effects.gaussian_noise_std, styled.shape).astype(np.float32)
     return np.clip(styled, 0, 255).astype(np.uint8)
