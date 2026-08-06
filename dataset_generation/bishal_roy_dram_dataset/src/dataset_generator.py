@@ -1,6 +1,5 @@
 import argparse
 import csv
-import shutil
 
 import cv2
 import numpy as np
@@ -9,7 +8,6 @@ from config import (
     DEBUG_PREVIEW_DIR,
     DEFAULT_SAMPLES,
     DEFAULT_SEED,
-    EDGE_BRIGHTENING,
     FINAL_SCALE,
     LABELS_CSV,
     LABELS_DIR,
@@ -36,10 +34,17 @@ CSV_COLUMNS = (
     "reference_height_in_search",
     "target_x_in_reference",
     "target_y_in_reference",
+    "noise_difficulty",
+    "active_noise_effects",
     "gaussian_noise_std",
+    "blur_sigma",
     "charging_strength",
     "charging_axis",
-    "blur_sigma",
+    "intensity_drift_strength",
+    "scanline_strength",
+    "dropout_strength",
+    "edge_brightening_strength",
+    "local_contrast_percent",
     "distortion_strength",
     "rotation_degrees",
     "polygon_scale_percent",
@@ -119,7 +124,7 @@ def generate_dataset(samples: int, seed: int) -> None:
             family_index, int(sample_rng.integers(0, 2**31 - 1)), target_center
         )
         effect_rng = np.random.default_rng(seed * 100_003 + index + 1)
-        effects = create_search_effects(effect_rng, index)
+        effects = create_search_effects(effect_rng, local_index)
 
         # The target stays well inside the reference crop and is also present
         # in the larger physical search image before that image is downsampled.
@@ -141,7 +146,7 @@ def generate_dataset(samples: int, seed: int) -> None:
 
         reference = clean_reference.copy()
         search_rng = np.random.default_rng(seed * 1_000_003 + index + 1)
-        search = apply_search_capture(clean_search, search_rng, effects, EDGE_BRIGHTENING)
+        search = apply_search_capture(clean_search, search_rng, effects)
         filename = f"sample_{index:05d}.png"
         if not cv2.imwrite(str(REFERENCE_DIR / filename), reference):
             raise RuntimeError(f"Could not save reference image: {filename}")
@@ -171,7 +176,7 @@ def generate_dataset(samples: int, seed: int) -> None:
         )
         print(
             f"Created {local_index + 1}/{samples}: sample_{index:05d}.png, {pattern_family}, "
-            f"search-only noise {effects.gaussian_noise_std:.1f}"
+            f"{effects.noise_difficulty} search noise ({effects.active_noise_effects})"
         )
 
     with LABELS_CSV.open("w", newline="", encoding="utf-8") as file:
